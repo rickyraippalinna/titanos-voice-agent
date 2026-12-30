@@ -9,8 +9,12 @@ const NO = /^(nej|no|nope|inte den|en annan|ingen av dem)$/i;
 const NAME_INTRO =
   /(?:^|\b)(?:jag heter|mitt namn är|mitt namn ar|my name is|i am|i'm|this is)\s+([A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*(?:\s+[A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*){0,2})/i;
 const ADDRESS_LABELED = /(?:adressen är|adressen ar|address is|jag bor på|jag bor pa|bor på|bor pa|på adressen)\s+(.+)/i;
-const STREET =
-  /(?<![A-Za-zÅÄÖåäö0-9_])((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\s+(?:street|road|gata|väg|vagen))\s+\d+[A-Za-zÅÄÖåäö]?(?:\s*,?\s*(?:i|in)\s+[A-Za-zÅÄÖåäö]+(?:\s+[A-Za-zÅÄÖåäö]+)?|\s*,\s*(?!(?:och|and|det|men|the|it)(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?)/i;
+const CITY_STOP =
+  "(?:och|and|det|men|the|it|som|att|är|ar|is|med|with|för|for|på|pa|vid|har|eller|or|där|dar|här|inte|not|akut|bråttom|brattom|brådskande|bradskande|urgent|emergency)";
+const STREET = new RegExp(
+  `(?<![A-Za-zÅÄÖåäö0-9_])((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\\s+(?:street|road|gata|väg|vagen))\\s+\\d+(?:[A-Za-zÅÄÖåäö](?![A-Za-zÅÄÖåäö0-9_])|\\s+(?!(?:i|in)(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö](?![A-Za-zÅÄÖåäö0-9_]))?(?:\\s*,?\\s*(?:i|in)\\s+(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+(?:\\s+(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?|(?:\\s*,\\s*|\\s+)(?:\\d{3}\\s?\\d{2}\\s+)?(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?)`,
+  "i",
+);
 const EMERGENCY = /akut|översväm|oversvam|forsar|sprutar|\bburst\b|\bflood|\bemergency\b|vatten överallt|vatten overallt/i;
 const URGENT = /bråttom|brattom|brådskande|bradskande|\burgent\b|så fort som möjligt|sa fort som mojligt|as soon as possible|\bidag\b|\btoday\b/i;
 const LOW = /ingen brådska|ingen bradska|när det passar|nar det passar|no rush|low priority|låg prioritet|lag prioritet/i;

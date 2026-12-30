@@ -15,6 +15,11 @@ export const scriptedUnderstander: Understander = async (utterance, state) => ({
   extraction: extractUtterance(utterance, state),
 });
 
+export interface TurnOptions {
+  /** When this returns true, the turn must not replace the conversation state. */
+  isCancelled?: () => boolean;
+}
+
 export class Receptionist {
   state: ConversationState = initialState();
   turns = 0;
@@ -40,13 +45,17 @@ export class Receptionist {
     this.state = markSmsUnsent(this.state);
   }
 
-  async takeUtterance(utterance: string): Promise<TurnResult> {
+  async takeUtterance(utterance: string, options?: TurnOptions): Promise<TurnResult> {
+    const cancelled = () => options?.isCancelled?.() ?? false;
     this.turns += 1;
     const understood = await this.understand(utterance, this.state);
+    if (cancelled()) return { state: this.state, say: "", effects: [] };
+
     const preview = previewIntake(this.state.intake, understood.extraction);
     let slots = this.state.slots;
     let slotSource = this.state.slotSource;
     let slotDegraded = this.state.slotDegraded;
+    let loadedSlots = false;
 
     if (
       !understood.extraction.hangUp &&
@@ -55,14 +64,18 @@ export class Receptionist {
       !this.slotsRequested &&
       !this.state.smsSent
     ) {
-      this.slotsRequested = true;
       const loaded = await this.slots.load(this.now());
+      if (cancelled()) return { state: this.state, say: "", effects: [] };
+      loadedSlots = true;
       slots = loaded.slots;
       slotSource = loaded.source;
       slotDegraded = loaded.degraded;
     }
 
+    if (cancelled()) return { state: this.state, say: "", effects: [] };
     const result = applyExtraction(this.state, understood.extraction, slots, slotSource, slotDegraded);
+    if (cancelled()) return { state: this.state, say: "", effects: [] };
+    if (loadedSlots) this.slotsRequested = true;
     this.state = result.state;
     return result;
   }

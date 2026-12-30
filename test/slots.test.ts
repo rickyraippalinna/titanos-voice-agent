@@ -62,6 +62,13 @@ test("parses ordinal, numeric and clock choices", () => {
   assert.equal(parseSlotChoice("Den första tiden", slots), 0);
   assert.equal(parseSlotChoice("the second one", slots), 1);
   assert.equal(parseSlotChoice("3", slots), 2);
+  assert.equal(parseSlotChoice("ett", slots), 0);
+  assert.equal(parseSlotChoice("två", slots), 1);
+  assert.equal(parseSlotChoice("tre", slots), 2);
+  assert.equal(parseSlotChoice("Ett.", slots), 0);
+  assert.equal(parseSlotChoice("one", slots), 0);
+  assert.equal(parseSlotChoice("two", slots), 1);
+  assert.equal(parseSlotChoice("Three!", slots), 2);
   assert.equal(parseSlotChoice("klockan 13", slots), 0);
   assert.equal(parseSlotChoice("at 16:00", slots), 1);
   assert.equal(parseSlotChoice("klockan 9", slots), 2);

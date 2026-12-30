@@ -197,11 +197,34 @@ function matchHour(utterance: string): number | undefined {
   return hour;
 }
 
+const BARE_SLOT: Readonly<Record<string, number>> = {
+  ett: 0,
+  one: 0,
+  två: 1,
+  tva: 1,
+  two: 1,
+  tre: 2,
+  three: 2,
+};
+
+/** "ett" / "one" as the whole answer. Longer phrases stay on the ordinal patterns. */
+function bareSlotIndex(utterance: string): number | undefined {
+  const normalized = utterance
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?,]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return BARE_SLOT[normalized];
+}
+
 /** Map a caller's words onto one of the offered slots. */
 export function parseSlotChoice(utterance: string, slots: Slot[]): number | undefined {
   if (slots.length === 0) return undefined;
   const text = utterance.trim();
   if (!text) return undefined;
+  const bare = bareSlotIndex(text);
+  if (bare !== undefined && slots[bare]) return bare;
   if (FIRST.test(text) && slots[0]) return 0;
   if (SECOND.test(text) && slots[1]) return 1;
   if (THIRD.test(text) && slots[2]) return 2;

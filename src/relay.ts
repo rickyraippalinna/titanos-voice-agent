@@ -38,9 +38,42 @@ interface LiveCall {
   from?: string;
   callSid?: string;
   generation: number;
+  socket?: WebSocket;
+  expiry?: ReturnType<typeof setTimeout>;
 }
 
+export interface RelayOptions {
+  sendSms?: typeof sendSummarySms;
+  reconnectGraceMs?: number;
+}
+
+/** How long a dropped socket keeps its intake so Conversation Relay can reconnect. */
+export const RECONNECT_GRACE_MS = 30_000;
+
 const calls = new Map<string, LiveCall>();
+
+function clearExpiry(call: LiveCall): void {
+  if (!call.expiry) return;
+  clearTimeout(call.expiry);
+  call.expiry = undefined;
+}
+
+function dropCall(sessionId: string, call: LiveCall): void {
+  clearExpiry(call);
+  if (calls.get(sessionId) === call) calls.delete(sessionId);
+}
+
+function retainForReconnect(sessionId: string, call: LiveCall, graceMs: number): void {
+  clearExpiry(call);
+  call.expiry = setTimeout(() => {
+    if (calls.get(sessionId) === call) calls.delete(sessionId);
+  }, graceMs);
+  call.expiry.unref?.();
+}
+
+function socketErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "socket error";
+}
 
 function send(socket: WebSocket, payload: object): void {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
@@ -62,9 +95,18 @@ async function speak(socket: WebSocket, call: LiveCall, text: string, generation
   }
 }
 
-async function handleUtterance(socket: WebSocket, call: LiveCall, config: AppConfig, utterance: string): Promise<void> {
+async function handleUtterance(
+  socket: WebSocket,
+  call: LiveCall,
+  config: AppConfig,
+  utterance: string,
+  sendSms: typeof sendSummarySms,
+  onEnded: () => void,
+): Promise<void> {
   const generation = ++call.generation;
-  const result = await call.receptionist.takeUtterance(utterance);
+  const result = await call.receptionist.takeUtterance(utterance, {
+    isCancelled: () => generation !== call.generation,
+  });
   if (generation !== call.generation) return;
 
   let say = result.say;
@@ -84,7 +126,7 @@ async function handleUtterance(socket: WebSocket, call: LiveCall, config: AppCon
       bookingUrl: config.bookingUrl,
     });
     try {
-      const outcome = await sendSummarySms({
+      const outcome = await sendSms({
         accountSid: config.twilioAccountSid,
         authToken: config.twilioAuthToken,
         from: config.twilioPhoneNumber,
@@ -108,7 +150,10 @@ async function handleUtterance(socket: WebSocket, call: LiveCall, config: AppCon
     }
   }
 
-  if (generation !== call.generation) return;
+  if (generation !== call.generation) {
+    if (call.receptionist.state.phase === "completed") onEnded();
+    return;
+  }
   if (languageSwitch && languageSwitch.type === "switch_language") {
     const tag = localeTag(languageSwitch.language);
     send(socket, { type: "language", ttsLanguage: tag, transcriptionLanguage: tag });
@@ -119,11 +164,36 @@ async function handleUtterance(socket: WebSocket, call: LiveCall, config: AppCon
       type: "end",
       handoffData: JSON.stringify({ reason: endReason && endReason.type === "end_call" ? endReason.reason : "completed" }),
     });
+    onEnded();
   }
 }
 
-export function attachRelay(socket: WebSocket, config: AppConfig, slots: SlotProvider, understand: Understander): void {
+export function attachRelay(
+  socket: WebSocket,
+  config: AppConfig,
+  slots: SlotProvider,
+  understand: Understander,
+  options: RelayOptions = {},
+): void {
+  const sendSms = options.sendSms ?? sendSummarySms;
+  const graceMs = options.reconnectGraceMs ?? RECONNECT_GRACE_MS;
   let call: LiveCall | undefined;
+  let sessionId: string | undefined;
+
+  const endSession = () => {
+    if (call && sessionId) dropCall(sessionId, call);
+  };
+
+  socket.on("error", (error: unknown) => {
+    console.error(`Relay socket error (${socketErrorMessage(error)}).`);
+  });
+
+  socket.on("close", () => {
+    if (!call || !sessionId || call.socket !== socket) return;
+    if (calls.get(sessionId) !== call) return;
+    if (call.receptionist.state.phase === "completed") dropCall(sessionId, call);
+    else retainForReconnect(sessionId, call, graceMs);
+  });
 
   socket.on("message", (data) => {
     let message: Inbound;
@@ -136,19 +206,23 @@ export function attachRelay(socket: WebSocket, config: AppConfig, slots: SlotPro
 
     if (message.type === "setup") {
       const setup = message as SetupMessage;
-      const sessionId = setup.sessionId || setup.callSid || `local-${Date.now()}`;
-      const reconnect = setup.connectionType === "reconnect" && calls.has(sessionId);
+      sessionId = setup.sessionId || setup.callSid || `local-${Date.now()}`;
       const existing = calls.get(sessionId);
+      const reconnect = setup.connectionType === "reconnect" && existing !== undefined;
       if (reconnect && existing) {
+        clearExpiry(existing);
         call = existing;
+        call.socket = socket;
         call.from = setup.from ?? call.from;
         call.callSid = setup.callSid ?? call.callSid;
       } else {
+        if (existing) clearExpiry(existing);
         call = {
           receptionist: new Receptionist(slots, understand),
           from: setup.from,
           callSid: setup.callSid,
           generation: 0,
+          socket,
         };
         calls.set(sessionId, call);
       }
@@ -173,7 +247,7 @@ export function attachRelay(socket: WebSocket, config: AppConfig, slots: SlotPro
 
     if (message.type === "dtmf") {
       const digit = (message as DtmfMessage).digit ?? "";
-      void handleUtterance(socket, call, config, digit);
+      void handleUtterance(socket, call, config, digit, sendSms, endSession);
       return;
     }
 
@@ -181,12 +255,18 @@ export function attachRelay(socket: WebSocket, config: AppConfig, slots: SlotPro
       const prompt = message as PromptMessage;
       if (prompt.last === false) return;
       const utterance = (prompt.voicePrompt ?? "").slice(0, 2000);
-      void handleUtterance(socket, call, config, utterance);
+      void handleUtterance(socket, call, config, utterance, sendSms, endSession);
     }
   });
 }
 
 /** Test hook. */
 export function resetRelayCalls(): void {
+  for (const call of calls.values()) clearExpiry(call);
   calls.clear();
+}
+
+/** Test hook. */
+export function relaySessionCount(): number {
+  return calls.size;
 }

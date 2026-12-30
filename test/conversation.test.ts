@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyExtraction, noteInterrupt } from "../src/conversation/machine.js";
-import { Receptionist } from "../src/conversation/receptionist.js";
+import { Receptionist, scriptedUnderstander, type Understander } from "../src/conversation/receptionist.js";
 import { initialState } from "../src/conversation/types.js";
 import { makeSlot, type SlotLoad, type SlotProvider } from "../src/slots.js";
 
@@ -146,6 +146,55 @@ test("an empty calendar offers to text the link and still sends one summary", as
   const yes = await receptionist.takeUtterance("ja");
   assert.equal(yes.state.smsSent, true);
   assert.equal(yes.state.intake.slotStart, undefined);
+});
+
+test("inte akut is low priority and does not count as an emergency", async () => {
+  const receptionist = scripted();
+  await receptionist.takeUtterance("Anna Lindberg");
+  await receptionist.takeUtterance("Det läcker under diskbänken");
+  await receptionist.takeUtterance("Storgatan 12 i Stockholm");
+  const turn = await receptionist.takeUtterance("inte akut");
+  assert.equal(turn.state.intake.urgency, "low");
+  assert.equal(turn.state.phase, "offering_slots");
+  assert.doesNotMatch(turn.say, /huvudkranen/);
+  assert.match(turn.say, /exempel-tider/);
+});
+
+test("a cancelled confirmation does not complete the call or mark the SMS sent", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let cancel = false;
+  const understand: Understander = async (utterance, state) => {
+    if (utterance === "Ja tack") await gate;
+    return scriptedUnderstander(utterance, state);
+  };
+  const receptionist = new Receptionist(
+    provider({ slots: offered, source: "mock", degraded: false }),
+    understand,
+    () => new Date("2026-01-07T07:00:00.000Z"),
+  );
+  await receptionist.takeUtterance("Anna Lindberg");
+  await receptionist.takeUtterance("Det läcker under diskbänken");
+  await receptionist.takeUtterance("Storgatan 12");
+  await receptionist.takeUtterance("vanlig");
+  await receptionist.takeUtterance("Den första");
+  assert.equal(receptionist.state.phase, "confirming_slot");
+  assert.equal(receptionist.state.smsSent, false);
+
+  const pending = receptionist.takeUtterance("Ja tack", { isCancelled: () => cancel });
+  await new Promise((resolve) => setImmediate(resolve));
+  cancel = true;
+  receptionist.interrupt("vänta");
+  release();
+  const result = await pending;
+
+  assert.equal(result.effects.length, 0);
+  assert.equal(receptionist.state.phase, "confirming_slot");
+  assert.equal(receptionist.state.smsSent, false);
+  assert.equal(receptionist.state.intake.slotStart, offered[0]?.start);
+  assert.equal(receptionist.state.heardBeforeInterrupt, "vänta");
 });
 
 test("noteInterrupt leaves the intake untouched", () => {

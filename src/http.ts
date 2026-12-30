@@ -42,6 +42,10 @@ export function createApp(config: AppConfig, understand?: Understander): Server 
     understand ??
     (config.openAiApiKey ? createLlmUnderstander(config.openAiApiKey, config.openAiModel) : scriptedUnderstander);
   const sockets = new WebSocketServer({ noServer: true });
+  sockets.on("error", (error: unknown) => {
+    const message = error instanceof Error ? error.message : "websocket server error";
+    console.error(`Relay server error (${message}).`);
+  });
 
   const server = createHttpServer((req, res) => {
     void handle(req, res).catch((error) => {
@@ -102,6 +106,10 @@ export function createApp(config: AppConfig, understand?: Understander): Server 
   }
 
   server.on("upgrade", (req, socket, head) => {
+    socket.on("error", (error: unknown) => {
+      const message = error instanceof Error ? error.message : "upgrade socket error";
+      console.error(`Relay upgrade error (${message}).`);
+    });
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname !== "/relay") {
       socket.destroy();

@@ -60,8 +60,12 @@ function isLanguageOnly(text: string): boolean {
   return stripped.length < 3;
 }
 
+function withoutNegatedEmergency(text: string): string {
+  return text.replace(/\binte akut\b|\bnot an emergency\b|\bnot emergency\b/gi, " ");
+}
+
 function urgencyFrom(text: string, phase: ConversationState["phase"]): Urgency | undefined {
-  if (EMERGENCY.test(text)) return "emergency";
+  if (EMERGENCY.test(withoutNegatedEmergency(text))) return "emergency";
   if (LOW.test(text) && !URGENT.test(text)) return "low";
   if (URGENT.test(text)) return "urgent";
   if (phase === "awaiting_urgency" && !isLanguageOnly(text) && !HANGUP.test(compact(text))) return "normal";

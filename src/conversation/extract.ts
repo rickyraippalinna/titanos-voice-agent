@@ -10,7 +10,7 @@ const NAME_INTRO =
   /(?:^|\b)(?:jag heter|mitt namn är|mitt namn ar|my name is|i am|i'm|this is)\s+([A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*(?:\s+[A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*){0,2})/i;
 const ADDRESS_LABELED = /(?:adressen är|adressen ar|address is|jag bor på|jag bor pa|bor på|bor pa|på adressen)\s+(.+)/i;
 const CITY_STOP =
-  "(?:och|and|det|men|the|it|som|att|är|ar|is|med|with|för|for|på|pa|vid|har|eller|or|där|dar|här|inte|not|akut|bråttom|brattom|brådskande|bradskande|urgent|emergency)";
+  "(?:och|and|det|men|the|it|som|att|är|ar|is|med|with|för|for|på|pa|vid|har|eller|or|där|dar|här|inte|not|(?:jätte)?akut|(?:jätte)?bråttom|brattom|brådskande|bradskande|urgent|emergency|idag|today|ikväll|tonight|imorgon|tomorrow|nu|now|genast|snarast|omgående|immediately|asap|så|sa|as|när|nar|when|ingen|no|låg|lag|low|vanlig|normal|översväm[a-zåäö]*|oversvam[a-z]*|forsar|sprutar|läcker|lacker|burst|flood[a-z]*|leaking|vatten|water|tack|please|jag|vi|we|my|there|this)";
 const STREET = new RegExp(
   `(?<![A-Za-zÅÄÖåäö0-9_])((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\\s+(?:street|road|gata|väg|vagen))\\s+\\d+(?:[A-Za-zÅÄÖåäö](?![A-Za-zÅÄÖåäö0-9_])|\\s+(?!(?:i|in)(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö](?![A-Za-zÅÄÖåäö0-9_]))?(?:\\s*,?\\s*(?:i|in)\\s+(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+(?:\\s+(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?|(?:\\s*,\\s*|\\s+)(?:\\d{3}\\s?\\d{2}\\s+)?(?!${CITY_STOP}(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?)`,
   "i",

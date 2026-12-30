@@ -219,6 +219,27 @@ test("addresses with spaced house suffixes and unprefixed cities are preserved",
   }
 });
 
+test("urgency expressions after a house number are not taken as a city", async () => {
+  for (const [input, address, urgency] of [
+    ["Det läcker på Storgatan 12 idag", "Storgatan 12", "urgent"],
+    ["There is a leak at Main street 12 today", "Main street 12", "urgent"],
+    ["Det läcker på Storgatan 12 B idag", "Storgatan 12 B", "urgent"],
+    ["Det läcker på Storgatan 12 i Stockholm idag", "Storgatan 12 i Stockholm", "urgent"],
+    ["Det läcker på Storgatan 12 Stockholm idag", "Storgatan 12 Stockholm", "urgent"],
+    ["Det läcker på Storgatan 12 så fort som möjligt", "Storgatan 12", "urgent"],
+    ["There is a leak at Main street 12 as soon as possible", "Main street 12", "urgent"],
+    ["Det läcker på Storgatan 12 ingen brådska", "Storgatan 12", "low"],
+    ["Det läcker på Storgatan 12 när det passar", "Storgatan 12", "low"],
+    ["There is a leak at Main street 12 no rush", "Main street 12", "low"],
+    ["Det är läckage på Storgatan 12 vatten överallt", "Storgatan 12", "emergency"],
+    ["Det är stopp på Storgatan 12 översvämning", "Storgatan 12", "emergency"],
+  ] as const) {
+    const turn = await scripted().takeUtterance(input);
+    assert.equal(turn.state.intake.address, address, `address for "${input}"`);
+    assert.equal(turn.state.intake.urgency, urgency, `urgency for "${input}"`);
+  }
+});
+
 test("a cancelled confirmation does not complete the call or mark the SMS sent", async () => {
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {

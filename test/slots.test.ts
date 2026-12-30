@@ -66,6 +66,8 @@ test("parses ordinal, numeric and clock choices", () => {
   assert.equal(parseSlotChoice("två", slots), 1);
   assert.equal(parseSlotChoice("tre", slots), 2);
   assert.equal(parseSlotChoice("Ett.", slots), 0);
+  assert.equal(parseSlotChoice("nummer två", slots), 1);
+  assert.equal(parseSlotChoice("nummer två tack", slots), 1);
   assert.equal(parseSlotChoice("one", slots), 0);
   assert.equal(parseSlotChoice("two", slots), 1);
   assert.equal(parseSlotChoice("Three!", slots), 2);

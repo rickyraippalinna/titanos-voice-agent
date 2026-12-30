@@ -160,6 +160,47 @@ test("inte akut is low priority and does not count as an emergency", async () =>
   assert.match(turn.say, /exempel-tider/);
 });
 
+test("negated urgencies and explicit low choices do not escalate to emergency or urgent", async () => {
+  for (const phrase of [
+    "inte så akut",
+    "inte jätteakut",
+    "det är inte bråttom",
+    "inte så bråttom",
+    "not urgent",
+    "not very urgent",
+    "not an emergency",
+    "låg",
+    "low",
+  ]) {
+    const receptionist = scripted();
+    await receptionist.takeUtterance("Anna Lindberg");
+    await receptionist.takeUtterance("Det läcker under diskbänken");
+    await receptionist.takeUtterance("Storgatan 12 i Stockholm");
+    const turn = await receptionist.takeUtterance(phrase);
+    assert.equal(turn.state.intake.urgency, "low", `expected low for "${phrase}"`);
+    assert.doesNotMatch(turn.say, /huvudkranen|main valve/);
+  }
+
+  const mixed = scripted();
+  await mixed.takeUtterance("Anna Lindberg");
+  await mixed.takeUtterance("Det läcker under diskbänken");
+  await mixed.takeUtterance("Storgatan 12");
+  const urgent = await mixed.takeUtterance("det är inte akut men brådskande");
+  assert.equal(urgent.state.intake.urgency, "urgent");
+});
+
+test("street names starting with Swedish letters Å, Ä, Ö keep their first letter", async () => {
+  const receptionist = scripted();
+  const turn = await receptionist.takeUtterance(
+    "Jag heter Anna, det läcker på Åsgatan 5 i Malmö",
+  );
+  assert.equal(turn.state.intake.address, "Åsgatan 5 i Malmö");
+
+  const second = scripted();
+  const turn2 = await second.takeUtterance("Ängsvägen 4, det läcker under diskhon");
+  assert.equal(turn2.state.intake.address, "Ängsvägen 4");
+});
+
 test("a cancelled confirmation does not complete the call or mark the SMS sent", async () => {
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {

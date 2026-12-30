@@ -76,13 +76,18 @@ export function calcomConfigured(config: Pick<AppConfig, "calcomApiKey" | "calco
   return Boolean(config.calcomApiKey && config.calcomUsername && config.calcomEventSlug);
 }
 
+function firstForwarded(value: string | undefined): string | undefined {
+  const first = value?.split(",")[0]?.trim();
+  return first || undefined;
+}
+
 export function publicBaseFromRequest(
   config: AppConfig,
   headers: { host?: string; forwardedProto?: string; forwardedHost?: string },
 ): string | undefined {
   if (config.publicUrl) return config.publicUrl;
-  const host = headers.forwardedHost || headers.host;
+  const host = firstForwarded(headers.forwardedHost) || headers.host?.trim();
   if (!host) return undefined;
-  const proto = headers.forwardedProto || "https";
+  const proto = firstForwarded(headers.forwardedProto) || "https";
   return `${proto}://${host}`;
 }

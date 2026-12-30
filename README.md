@@ -8,15 +8,15 @@ Tradespeople miss calls because they are under a sink, on a roof, or driving bet
 
 ## What the call does
 
-1. Twilio fetches `POST /twiml` and connects [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) to `wss://<host>/relay` with `language="sv-SE"`.
+1. Twilio fetches `POST /twiml` and connects [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) to `wss://<host>/relay` with `language="sv-SE"` and `dtmfDetection="true"` (so callers can either speak or press `1`, `2`, or `3` to pick a time).
 2. Speech-to-text and text-to-speech stay inside Conversation Relay. Swedish uses Amazon Polly `Elin-Neural`. English, declared up front so the call can switch, uses Google `en-US-Journey-O`. Transcription is Google. ElevenLabs is not used.
 3. The receptionist asks for a name, what happened, an address, and how urgent it is. Emergency calls get one practical line: turn off the main valve if water is pouring.
-4. It offers up to three times. Those are example times unless `CALCOM_API_KEY`, `CALCOM_USERNAME`, and `CALCOM_EVENT_SLUG` are all set. Then the times are read from the Cal.com API v2 slots endpoint. A failed request falls back to the example times and says so.
+4. It offers up to three times. Those are example times unless `CALCOM_API_KEY`, `CALCOM_USERNAME`, and `CALCOM_EVENT_SLUG` are all set. Then the times are read from the Cal.com API v2 slots endpoint with a 4-second timeout. A failed or timed-out request falls back to the example times and says so.
 5. After a yes, Twilio Messaging sends an SMS summary and the booking link. The caller books themselves. The default link is `https://example.com/rorkompaniet-demo/book`, a documentation address. Set `CALCOM_BOOKING_URL` to your own page. This server never creates the booking.
 
-The spoken policy is deterministic, so the demo cannot skip the disclaimer or invent a time. When `OPENAI_API_KEY` is set, `gpt-6-luna` (or `OPENAI_MODEL`) extracts what the caller said. The request sets `reasoning_effort` to `none`. If that call fails, returns nothing, or returns JSON the server cannot use, the same rule-based extractor as the simulator takes the turn.
+The spoken policy is deterministic, so the demo cannot skip the disclaimer or invent a time. When `OPENAI_API_KEY` is set, `gpt-6-luna` (or `OPENAI_MODEL`) extracts what the caller said with a 5-second timeout and no SDK retries. The request sets `reasoning_effort` to `none`. If that call fails, times out, returns nothing, or returns JSON the server cannot use, the same rule-based extractor as the simulator takes the turn.
 
-Barge-in is `interruptible="speech"`. An `interrupt` frame drops any tokens still queued for the reply the caller talked over. The next final transcript continues the same intake.
+Barge-in is `interruptible="speech"`. An `interrupt` frame drops any tokens still queued for the reply the caller talked over and cancels any uncommitted turn still awaiting extraction. Consecutive final transcripts are serialized per call so split utterances and reconnect replays do not drop earlier fields.
 
 ## Architecture
 
@@ -131,17 +131,16 @@ Devpost asks for a public YouTube video under three minutes and tells you to sho
 | 1:25 | Type `Can we speak English?` or run `demo/call-en.txt` | Same intake in English. On a phone, talk over the agent: Conversation Relay sends `interrupt` and the rest of that sentence is dropped. |
 | 1:45 | README diagram, then the Devpost form | Twilio speaks. This server tracks the call. OpenAI extracts. Track 1, The Voice AI Agent. Submissions close 26 January 2027, 02:00 CET. |
 
-## Before this is a public entry
+## Before submitting on Devpost
 
-The repo is private on purpose. To put it in front of judges:
+This repository is public and MIT licensed. Remaining steps before putting it in front of judges:
 
-1. Publish the source under the name you want. Devpost requires a **public** repository on GitHub, GitLab, or Bitbucket, with the MIT license visible at the top of the repo page. Keep this copy private until you are ready, then mirror it to one of those hosts.
-2. Create the Twilio account yourself. Accept the Conversation Relay predictive-AI terms under Voice privacy settings. Buy a number that can receive calls and send SMS. This project did not buy a number or create an account.
-3. Fill the environment variables above. Set `PUBLIC_URL` to the `https` origin you host.
-4. Host it yourself (`Dockerfile` or `render.yaml`). This project did not deploy it.
-5. Set the number's voice webhook to `POST https://<PUBLIC_URL>/twiml`.
-6. Optional: set `CALCOM_USERNAME`, `CALCOM_EVENT_SLUG`, `CALCOM_API_KEY`, and `CALCOM_BOOKING_URL` to your own event. Leave them empty to keep the example times and the example.com link.
-7. Submit [Track 1 on Devpost](https://twilio.devpost.com/). The form wants a text description, the public repo, a YouTube link, and the phone number judges can call. Deadline **26 January 2027, 02:00 CET** (25 January 2027, 5:00 PM PT on the Devpost schedule).
+1. Create the Twilio account yourself. Accept the Conversation Relay predictive-AI terms under Voice privacy settings. Buy a number that can receive calls and send SMS. This project did not buy a number or create an account.
+2. Fill the environment variables above. Set `PUBLIC_URL` to the `https` origin you host.
+3. Host it yourself (`Dockerfile` or `render.yaml`). This project did not deploy it.
+4. Set the number's voice webhook to `POST https://<PUBLIC_URL>/twiml`.
+5. Optional: set `CALCOM_USERNAME`, `CALCOM_EVENT_SLUG`, `CALCOM_API_KEY`, and `CALCOM_BOOKING_URL` to your own event. Leave them empty to keep the example times and the example.com link.
+6. Record the demo video (under 3 minutes, uploaded publicly on YouTube) and submit [Track 1 on Devpost](https://twilio.devpost.com/) with the text description, this repo URL, the video link, and the phone number judges can call. Deadline **26 January 2027, 02:00 CET** (25 January 2027, 5:00 PM PT on the Devpost schedule).
 
 ## På svenska
 

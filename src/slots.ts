@@ -185,9 +185,12 @@ export function parseCalSlots(
   return unique;
 }
 
-const FIRST = /\b(första|forsta|first|ettan|nummer ett|number one)\b|(?:^|\s)1(?:\s|$|[.!?])/i;
-const SECOND = /\b(andra|second|tvåan|tvaan|nummer två|nummer tva|number two)\b|(?:^|\s)2(?:\s|$|[.!?])/i;
-const THIRD = /\b(tredje|third|trean|nummer tre|number three)\b|(?:^|\s)3(?:\s|$|[.!?])/i;
+const FIRST =
+  /(?<![A-Za-zÅÄÖåäö0-9_])(första|forsta|first|ettan|nummer ett|number one)(?![A-Za-zÅÄÖåäö0-9_])|(?:^|\s)1(?:\s|$|[.!?])/i;
+const SECOND =
+  /(?<![A-Za-zÅÄÖåäö0-9_])(andra|second|tvåan|tvaan|nummer två|nummer tva|number two)(?![A-Za-zÅÄÖåäö0-9_])|(?:^|\s)2(?:\s|$|[.!?])/i;
+const THIRD =
+  /(?<![A-Za-zÅÄÖåäö0-9_])(tredje|third|trean|nummer tre|number three)(?![A-Za-zÅÄÖåäö0-9_])|(?:^|\s)3(?:\s|$|[.!?])/i;
 
 function matchHour(utterance: string): number | undefined {
   const clock = utterance.match(/klockan\s+(\d{1,2})|kl\.?\s*(\d{1,2})|\bat\s+(\d{1,2})(?::(\d{2}))?\b|\b(\d{1,2}):(\d{2})\b/i);
@@ -244,16 +247,20 @@ export function speakSlots(slots: Slot[], language: Language): string {
     .join(" ");
 }
 
+export const DEFAULT_CALCOM_TIMEOUT_MS = 4_000;
+
 export interface CalSlotQuery {
   apiKey: string;
   username: string;
   eventSlug: string;
   now: Date;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export async function fetchCalSlots(query: CalSlotQuery): Promise<Slot[]> {
   const fetchImpl = query.fetchImpl ?? fetch;
+  const timeoutMs = query.timeoutMs ?? DEFAULT_CALCOM_TIMEOUT_MS;
   const start = query.now.toISOString().slice(0, 10);
   const endDate = new Date(query.now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const end = endDate.toISOString().slice(0, 10);
@@ -270,6 +277,7 @@ export async function fetchCalSlots(query: CalSlotQuery): Promise<Slot[]> {
       "cal-api-version": "2024-09-04",
       Accept: "application/json",
     },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`Cal.com slots request failed with HTTP ${response.status}`);
@@ -282,6 +290,7 @@ export interface SlotProviderOptions {
   username?: string;
   eventSlug?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export function createSlotProvider(options: SlotProviderOptions = {}): SlotProvider {
@@ -297,6 +306,7 @@ export function createSlotProvider(options: SlotProviderOptions = {}): SlotProvi
           eventSlug: options.eventSlug,
           now,
           fetchImpl: options.fetchImpl,
+          timeoutMs: options.timeoutMs,
         });
         return { slots, source: "cal.com", degraded: false };
       } catch (error) {

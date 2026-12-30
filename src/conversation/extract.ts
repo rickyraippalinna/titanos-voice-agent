@@ -10,10 +10,15 @@ const NAME_INTRO =
   /(?:^|\b)(?:jag heter|mitt namn är|mitt namn ar|my name is|i am|i'm|this is)\s+([A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*(?:\s+[A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*){0,2})/i;
 const ADDRESS_LABELED = /(?:adressen är|adressen ar|address is|jag bor på|jag bor pa|bor på|bor pa|på adressen)\s+(.+)/i;
 const STREET =
-  /\b((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\s+(?:street|road|gata|väg|vagen))\s+\d+\s*\w*(?:\s*,?\s*(?:i\s+|in\s+)?[A-Za-zÅÄÖåäö]+)*)/i;
+  /(?<![A-Za-zÅÄÖåäö0-9_])((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\s+(?:street|road|gata|väg|vagen))\s+\d+[A-Za-zÅÄÖåäö]?(?:\s*,?\s*(?:i|in)\s+[A-Za-zÅÄÖåäö]+(?:\s+[A-Za-zÅÄÖåäö]+)?|\s*,\s*(?!(?:och|and|det|men|the|it)(?![A-Za-zÅÄÖåäö0-9_]))[A-Za-zÅÄÖåäö]+)?)/i;
 const EMERGENCY = /akut|översväm|oversvam|forsar|sprutar|\bburst\b|\bflood|\bemergency\b|vatten överallt|vatten overallt/i;
 const URGENT = /bråttom|brattom|brådskande|bradskande|\burgent\b|så fort som möjligt|sa fort som mojligt|as soon as possible|\bidag\b|\btoday\b/i;
-const LOW = /ingen brådska|ingen bradska|inte bråttom|inte brattom|när det passar|nar det passar|no rush|low priority|inte akut/i;
+const LOW = /ingen brådska|ingen bradska|när det passar|nar det passar|no rush|low priority|låg prioritet|lag prioritet/i;
+const LOW_WORD = /(?<![A-Za-zÅÄÖåäö0-9_])(?:låg|lag|low)(?![A-Za-zÅÄÖåäö0-9_])/i;
+const NEGATED_EMERGENCY =
+  /(?<![A-Za-zÅÄÖåäö0-9_])(?:inte\s+(?:så\s+|sa\s+|särskilt\s+|sarskilt\s+|direkt\s+|alls\s+)?(?:jätte)?akut|not\s+(?:an?\s+)?(?:really\s+|very\s+|so\s+|that\s+)?emergency)(?![A-Za-zÅÄÖåäö0-9_])/gi;
+const NEGATED_URGENT =
+  /(?<![A-Za-zÅÄÖåäö0-9_])(?:inte\s+(?:så\s+|sa\s+|särskilt\s+|sarskilt\s+|direkt\s+|alls\s+)?(?:jätte)?(?:bråttom|brattom|brådskande|bradskande)|not\s+(?:really\s+|very\s+|so\s+|that\s+)?urgent)(?![A-Za-zÅÄÖåäö0-9_])/gi;
 const ENGLISH = /på engelska|pa engelska|\bin english\b|speak english|switch to english/i;
 const SWEDISH = /på svenska|pa svenska|\bin swedish\b|speak swedish|prata svenska/i;
 const ISSUE = /läck|lack|diskho|diskbänk|diskbank|avlopp|toalett|kran|rör|ror|stopp|vask|leak|sink|drain|toilet|pipe|clog|faucet|element/i;
@@ -60,14 +65,13 @@ function isLanguageOnly(text: string): boolean {
   return stripped.length < 3;
 }
 
-function withoutNegatedEmergency(text: string): string {
-  return text.replace(/\binte akut\b|\bnot an emergency\b|\bnot emergency\b/gi, " ");
-}
-
 function urgencyFrom(text: string, phase: ConversationState["phase"]): Urgency | undefined {
-  if (EMERGENCY.test(withoutNegatedEmergency(text))) return "emergency";
-  if (LOW.test(text) && !URGENT.test(text)) return "low";
-  if (URGENT.test(text)) return "urgent";
+  const stripped = text.replace(NEGATED_EMERGENCY, " ").replace(NEGATED_URGENT, " ");
+  const hadNegation = stripped !== text;
+  if (EMERGENCY.test(stripped)) return "emergency";
+  if (URGENT.test(stripped)) return "urgent";
+  if (hadNegation || LOW.test(stripped)) return "low";
+  if (phase === "awaiting_urgency" && LOW_WORD.test(stripped)) return "low";
   if (phase === "awaiting_urgency" && !isLanguageOnly(text) && !HANGUP.test(compact(text))) return "normal";
   return undefined;
 }

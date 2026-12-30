@@ -32,6 +32,26 @@ function send(res: ServerResponse, status: number, body: string, contentType: st
   res.end(body);
 }
 
+const relayServers = new WeakMap<Server, WebSocketServer>();
+
+/** Close open relay sockets with 1012 (Service Restart) so Conversation Relay can reconnect, then close HTTP. */
+export async function shutdownApp(server: Server, terminateAfterMs = 1_000): Promise<void> {
+  const sockets = relayServers.get(server);
+  if (sockets) {
+    for (const client of sockets.clients) {
+      const killTimer = setTimeout(() => client.terminate(), terminateAfterMs);
+      killTimer.unref();
+      client.once("close", () => clearTimeout(killTimer));
+      client.close(1012, "server shutting down");
+    }
+    sockets.close();
+  }
+  server.closeIdleConnections?.();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}
+
 export function createApp(config: AppConfig, understand?: Understander): Server {
   const slots = createSlotProvider({
     apiKey: config.calcomApiKey,
@@ -138,6 +158,7 @@ export function createApp(config: AppConfig, understand?: Understander): Server 
     });
   });
 
+  relayServers.set(server, sockets);
   return server;
 }
 
@@ -152,8 +173,19 @@ export function start(config: AppConfig): Server {
       console.warn("OPENAI_API_KEY is empty. The receptionist will use the scripted extractor.");
     }
   });
+  let shuttingDown = false;
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const deadline = setTimeout(() => process.exit(1), 5_000);
+    deadline.unref();
+    void shutdownApp(server).then(
+      () => process.exit(0),
+      (error) => {
+        console.error(error instanceof Error ? error.message : "shutdown failed");
+        process.exit(1);
+      },
+    );
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

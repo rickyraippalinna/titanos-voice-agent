@@ -11,6 +11,7 @@ test("Conversation Relay starts in Swedish and declares an English voice", () =>
   assert.match(xml, /ttsProvider="amazon"/);
   assert.match(xml, /voice="Elin-Neural"/);
   assert.match(xml, /transcriptionProvider="google"/);
+  assert.match(xml, /dtmfDetection="true"/);
   assert.match(xml, /interruptible="speech"/);
   assert.match(xml, /<Language code="en-US"/);
   assert.match(xml, /voice="en-US-Journey-O"/);

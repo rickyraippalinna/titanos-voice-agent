@@ -1,0 +1,153 @@
+import { parseSlotChoice } from "../slots.js";
+import type { ConversationState, Extraction, Urgency } from "./types.js";
+
+const HANGUP =
+  /^(hej då|hejdå|adjö|goodbye|good bye|bye|hang up|lägg på|lagg pa|avsluta|avsluta samtalet)$/i;
+const YES =
+  /^(ja+|japp|yes|yeah|yep|ok|okay|okej|stämmer|stammer|korrekt|gör det|gor det|skicka|ja tack|ja skicka|yes please|that works|perfekt|sure)$/i;
+const NO = /^(nej|no|nope|inte den|en annan|ingen av dem)$/i;
+const NAME_INTRO =
+  /(?:^|\b)(?:jag heter|mitt namn är|mitt namn ar|my name is|i am|i'm|this is)\s+([A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*(?:\s+[A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*){0,2})/i;
+const ADDRESS_LABELED = /(?:adressen är|adressen ar|address is|jag bor på|jag bor pa|bor på|bor pa|på adressen)\s+(.+)/i;
+const STREET =
+  /\b((?:[A-Za-zÅÄÖåäö]+(?:gatan|vägen|vagen|gränd|grand|torg|street|road|väg)|[A-Za-zÅÄÖåäö]+\s+(?:street|road|gata|väg|vagen))\s+\d+\s*\w*(?:\s*,?\s*(?:i\s+|in\s+)?[A-Za-zÅÄÖåäö]+)*)/i;
+const EMERGENCY = /akut|översväm|oversvam|forsar|sprutar|\bburst\b|\bflood|\bemergency\b|vatten överallt|vatten overallt/i;
+const URGENT = /bråttom|brattom|brådskande|bradskande|\burgent\b|så fort som möjligt|sa fort som mojligt|as soon as possible|\bidag\b|\btoday\b/i;
+const LOW = /ingen brådska|ingen bradska|inte bråttom|inte brattom|när det passar|nar det passar|no rush|low priority|inte akut/i;
+const ENGLISH = /på engelska|pa engelska|\bin english\b|speak english|switch to english/i;
+const SWEDISH = /på svenska|pa svenska|\bin swedish\b|speak swedish|prata svenska/i;
+const ISSUE = /läck|lack|diskho|diskbänk|diskbank|avlopp|toalett|kran|rör|ror|stopp|vask|leak|sink|drain|toilet|pipe|clog|faucet|element/i;
+const NAME_STOP = /^(ja|nej|hej|hello|hi|ok|okay|tack|akut|english|svenska|hejdå|hej då)$/i;
+
+function compact(utterance: string): string {
+  return utterance
+    .trim()
+    .replace(/[,!?.]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tidy(value: string, max = 300): string {
+  return value.replace(/\s+/g, " ").replace(/^[,.\s]+|[,.\s]+$/g, "").slice(0, max);
+}
+
+function tidyName(raw: string): string {
+  const words = raw
+    .split(/\s+/)
+    .map((word) => word.replace(/^[,.]+|[,.]+$/g, ""))
+    .filter((word) => word && !/^(och|and|men|att)$/i.test(word));
+  return words.slice(0, 3).join(" ");
+}
+
+function looksLikeName(candidate: string): boolean {
+  const words = candidate.split(/\s+/).filter(Boolean);
+  if (words.length < 1 || words.length > 3) return false;
+  if (words.some((word) => NAME_STOP.test(word) || /\d/.test(word))) return false;
+  if (ISSUE.test(candidate) || STREET.test(candidate) || ENGLISH.test(candidate) || SWEDISH.test(candidate)) {
+    return false;
+  }
+  return words.every((word) => /^[A-Za-zÅÄÖåäö][A-Za-zÅÄÖåäö'’-]*$/.test(word));
+}
+
+function isLanguageOnly(text: string): boolean {
+  if (!ENGLISH.test(text) && !SWEDISH.test(text)) return false;
+  const stripped = text
+    .replace(ENGLISH, " ")
+    .replace(SWEDISH, " ")
+    .replace(/[?.!,]/g, " ")
+    .replace(/\b(can|we|please|kan|vi|prata)\b/gi, " ")
+    .trim();
+  return stripped.length < 3;
+}
+
+function withoutNegatedEmergency(text: string): string {
+  return text.replace(/\binte akut\b|\bnot an emergency\b|\bnot emergency\b/gi, " ");
+}
+
+function urgencyFrom(text: string, phase: ConversationState["phase"]): Urgency | undefined {
+  if (EMERGENCY.test(withoutNegatedEmergency(text))) return "emergency";
+  if (LOW.test(text) && !URGENT.test(text)) return "low";
+  if (URGENT.test(text)) return "urgent";
+  if (phase === "awaiting_urgency" && !isLanguageOnly(text) && !HANGUP.test(compact(text))) return "normal";
+  return undefined;
+}
+
+function issueClause(text: string): string | undefined {
+  const clauses = text.split(/,|\soch\s|\sand\s/i).map((clause) => clause.trim()).filter(Boolean);
+  const match = clauses.find((clause) => ISSUE.test(clause));
+  return match ? tidy(match) : undefined;
+}
+
+/** Rule-based understanding used by the simulator and as the live fallback. */
+export function extractUtterance(utterance: string, state: ConversationState): Extraction {
+  const text = utterance.trim().replace(/\s+/g, " ");
+  const extraction: Extraction = {};
+  if (!text) return extraction;
+
+  const normalized = compact(text);
+  const wantsEnglish = ENGLISH.test(text);
+  const wantsSwedish = SWEDISH.test(text);
+  if (wantsEnglish && wantsSwedish) {
+    const lower = text.toLowerCase();
+    extraction.language = lower.lastIndexOf("svensk") > lower.lastIndexOf("english") ? "sv" : "en";
+  } else if (wantsEnglish) {
+    extraction.language = "en";
+  } else if (wantsSwedish) {
+    extraction.language = "sv";
+  }
+
+  if (HANGUP.test(normalized)) {
+    extraction.hangUp = true;
+    return extraction;
+  }
+
+  const urgency = urgencyFrom(text, state.phase);
+  if (urgency) extraction.urgency = urgency;
+
+  const nameMatch = text.match(NAME_INTRO);
+  if (nameMatch?.[1]) {
+    extraction.name = tidyName(nameMatch[1]);
+  } else if (state.phase === "awaiting_name") {
+    const candidate = tidy(text.split(/,|\soch\s|\sand\s/i)[0] ?? "");
+    if (looksLikeName(candidate)) extraction.name = tidyName(candidate);
+  }
+
+  const labeledAddress = text.match(ADDRESS_LABELED);
+  const street = text.match(STREET);
+  if (labeledAddress?.[1]) {
+    extraction.address = tidy(labeledAddress[1]);
+  } else if (street?.[1]) {
+    extraction.address = tidy(street[1]);
+  } else if (
+    state.phase === "awaiting_address" &&
+    !extraction.urgency &&
+    !isLanguageOnly(text) &&
+    text.length > 4
+  ) {
+    extraction.address = tidy(text);
+  }
+
+  if (state.phase === "awaiting_issue" && !isLanguageOnly(text)) {
+    const withoutName = extraction.name ? text.replace(NAME_INTRO, " ") : text;
+    extraction.issue = tidy(withoutName);
+  } else if (!state.intake.issue) {
+    const clause = issueClause(text);
+    if (clause) extraction.issue = clause;
+  }
+
+  if (state.phase === "offering_slots" || state.phase === "confirming_slot") {
+    const slotIndex = parseSlotChoice(text, state.slots);
+    if (slotIndex !== undefined) extraction.slotIndex = slotIndex;
+  }
+
+  if (state.phase === "confirming_slot" && YES.test(normalized)) extraction.confirmed = true;
+  if (
+    (state.phase === "confirming_slot" || state.phase === "offering_slots") &&
+    NO.test(normalized) &&
+    extraction.slotIndex === undefined
+  ) {
+    extraction.declined = true;
+  }
+
+  return extraction;
+}

@@ -1,0 +1,272 @@
+import { WebSocket } from "ws";
+import type { AppConfig } from "./config.js";
+import { smsFailedLine } from "./conversation/copy.js";
+import { Receptionist, type Understander } from "./conversation/receptionist.js";
+import { localeTag } from "./conversation/types.js";
+import { formatSms, sendSummarySms } from "./sms.js";
+import { chunkSpeech } from "./speech.js";
+import type { SlotProvider } from "./slots.js";
+
+interface SetupMessage {
+  type: "setup";
+  sessionId?: string;
+  callSid?: string;
+  from?: string;
+  connectionType?: string;
+}
+
+interface PromptMessage {
+  type: "prompt";
+  voicePrompt?: string;
+  last?: boolean;
+}
+
+interface InterruptMessage {
+  type: "interrupt";
+  utteranceUntilInterrupt?: string;
+}
+
+interface DtmfMessage {
+  type: "dtmf";
+  digit?: string;
+}
+
+type Inbound = SetupMessage | PromptMessage | InterruptMessage | DtmfMessage | { type: string };
+
+interface LiveCall {
+  receptionist: Receptionist;
+  from?: string;
+  callSid?: string;
+  generation: number;
+  socket?: WebSocket;
+  expiry?: ReturnType<typeof setTimeout>;
+}
+
+export interface RelayOptions {
+  sendSms?: typeof sendSummarySms;
+  reconnectGraceMs?: number;
+}
+
+/** How long a dropped socket keeps its intake so Conversation Relay can reconnect. */
+export const RECONNECT_GRACE_MS = 30_000;
+
+const calls = new Map<string, LiveCall>();
+
+function clearExpiry(call: LiveCall): void {
+  if (!call.expiry) return;
+  clearTimeout(call.expiry);
+  call.expiry = undefined;
+}
+
+function dropCall(sessionId: string, call: LiveCall): void {
+  clearExpiry(call);
+  if (calls.get(sessionId) === call) calls.delete(sessionId);
+}
+
+function retainForReconnect(sessionId: string, call: LiveCall, graceMs: number): void {
+  clearExpiry(call);
+  call.expiry = setTimeout(() => {
+    if (calls.get(sessionId) === call) calls.delete(sessionId);
+  }, graceMs);
+  call.expiry.unref?.();
+}
+
+function socketErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "socket error";
+}
+
+function send(socket: WebSocket, payload: object): void {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+}
+
+async function speak(socket: WebSocket, call: LiveCall, text: string, generation: number): Promise<void> {
+  const chunks = chunkSpeech(text);
+  for (let index = 0; index < chunks.length; index += 1) {
+    if (generation !== call.generation) return;
+    send(socket, {
+      type: "text",
+      token: chunks[index],
+      last: index === chunks.length - 1,
+      interruptible: true,
+    });
+    if (index < chunks.length - 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+}
+
+async function handleUtterance(
+  socket: WebSocket,
+  call: LiveCall,
+  config: AppConfig,
+  utterance: string,
+  sendSms: typeof sendSummarySms,
+  onEnded: () => void,
+): Promise<void> {
+  const generation = ++call.generation;
+  const result = await call.receptionist.takeUtterance(utterance, {
+    isCancelled: () => generation !== call.generation,
+  });
+  if (generation !== call.generation) return;
+
+  let say = result.say;
+  let shouldEnd = result.effects.some((effect) => effect.type === "end_call");
+  const endReason = result.effects.find((effect) => effect.type === "end_call");
+  const languageSwitch = result.effects.find((effect) => effect.type === "switch_language");
+
+  if (result.effects.some((effect) => effect.type === "send_sms")) {
+    const slot = result.state.slots.find((item) => item.start === result.state.intake.slotStart);
+    const body = formatSms({
+      language: result.state.language,
+      name: result.state.intake.name,
+      issue: result.state.intake.issue,
+      address: result.state.intake.address,
+      urgency: result.state.intake.urgency,
+      slotLabel: slot ? (result.state.language === "sv" ? slot.labelSv : slot.labelEn) : undefined,
+      bookingUrl: config.bookingUrl,
+    });
+    try {
+      const outcome = await sendSms({
+        accountSid: config.twilioAccountSid,
+        authToken: config.twilioAuthToken,
+        from: config.twilioPhoneNumber,
+        to: call.from,
+        body,
+      });
+      if (!outcome.sent) {
+        console.error(`SMS was not sent (${outcome.reason ?? "unknown"}).`);
+        say = smsFailedLine(result.state.language);
+        shouldEnd = false;
+        call.receptionist.markSmsUnsent();
+      } else {
+        console.log(`SMS queued ${outcome.sid} for call ${call.callSid ?? "unknown"}`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "SMS request failed";
+      console.error(`SMS failed (${message}).`);
+      say = smsFailedLine(result.state.language);
+      shouldEnd = false;
+      call.receptionist.markSmsUnsent();
+    }
+  }
+
+  if (generation !== call.generation) {
+    if (call.receptionist.state.phase === "completed") onEnded();
+    return;
+  }
+  if (languageSwitch && languageSwitch.type === "switch_language") {
+    const tag = localeTag(languageSwitch.language);
+    send(socket, { type: "language", ttsLanguage: tag, transcriptionLanguage: tag });
+  }
+  await speak(socket, call, say, generation);
+  if (shouldEnd && generation === call.generation) {
+    send(socket, {
+      type: "end",
+      handoffData: JSON.stringify({ reason: endReason && endReason.type === "end_call" ? endReason.reason : "completed" }),
+    });
+    onEnded();
+  }
+}
+
+export function attachRelay(
+  socket: WebSocket,
+  config: AppConfig,
+  slots: SlotProvider,
+  understand: Understander,
+  options: RelayOptions = {},
+): void {
+  const sendSms = options.sendSms ?? sendSummarySms;
+  const graceMs = options.reconnectGraceMs ?? RECONNECT_GRACE_MS;
+  let call: LiveCall | undefined;
+  let sessionId: string | undefined;
+
+  const endSession = () => {
+    if (call && sessionId) dropCall(sessionId, call);
+  };
+
+  socket.on("error", (error: unknown) => {
+    console.error(`Relay socket error (${socketErrorMessage(error)}).`);
+  });
+
+  socket.on("close", () => {
+    if (!call || !sessionId || call.socket !== socket) return;
+    if (calls.get(sessionId) !== call) return;
+    if (call.receptionist.state.phase === "completed") dropCall(sessionId, call);
+    else retainForReconnect(sessionId, call, graceMs);
+  });
+
+  socket.on("message", (data) => {
+    let message: Inbound;
+    try {
+      message = JSON.parse(data.toString()) as Inbound;
+    } catch {
+      console.error("Ignoring a non-JSON Conversation Relay frame.");
+      return;
+    }
+
+    if (message.type === "setup") {
+      const setup = message as SetupMessage;
+      sessionId = setup.sessionId || setup.callSid || `local-${Date.now()}`;
+      const existing = calls.get(sessionId);
+      const reconnect = setup.connectionType === "reconnect" && existing !== undefined;
+      if (reconnect && existing) {
+        clearExpiry(existing);
+        call = existing;
+        call.socket = socket;
+        call.from = setup.from ?? call.from;
+        call.callSid = setup.callSid ?? call.callSid;
+      } else {
+        if (existing) clearExpiry(existing);
+        call = {
+          receptionist: new Receptionist(slots, understand),
+          from: setup.from,
+          callSid: setup.callSid,
+          generation: 0,
+          socket,
+        };
+        calls.set(sessionId, call);
+      }
+      console.log(`Relay ${reconnect ? "reconnected" : "setup"} call ${call.callSid ?? sessionId}`);
+      return;
+    }
+
+    if (!call) {
+      call = { receptionist: new Receptionist(slots, understand), generation: 0 };
+    }
+
+    if (message.type === "interrupt") {
+      call.generation += 1;
+      call.receptionist.interrupt((message as InterruptMessage).utteranceUntilInterrupt ?? "");
+      return;
+    }
+
+    if (message.type === "error") {
+      console.error(`Conversation Relay error: ${JSON.stringify(message)}`);
+      return;
+    }
+
+    if (message.type === "dtmf") {
+      const digit = (message as DtmfMessage).digit ?? "";
+      void handleUtterance(socket, call, config, digit, sendSms, endSession);
+      return;
+    }
+
+    if (message.type === "prompt") {
+      const prompt = message as PromptMessage;
+      if (prompt.last === false) return;
+      const utterance = (prompt.voicePrompt ?? "").slice(0, 2000);
+      void handleUtterance(socket, call, config, utterance, sendSms, endSession);
+    }
+  });
+}
+
+/** Test hook. */
+export function resetRelayCalls(): void {
+  for (const call of calls.values()) clearExpiry(call);
+  calls.clear();
+}
+
+/** Test hook. */
+export function relaySessionCount(): number {
+  return calls.size;
+}

@@ -1,0 +1,7 @@
+# Scripted Swedish call. Run: npm run sim -- --script demo/call-sv.txt --now 2026-01-07T07:00:00.000Z
+Jag heter Anna Lindberg
+Det läcker under diskbänken
+Storgatan 12 i Stockholm
+Det sprutar vatten, det är akut
+Den första
+Ja tack

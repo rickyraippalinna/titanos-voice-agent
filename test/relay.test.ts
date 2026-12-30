@@ -349,3 +349,40 @@ test("a failed SMS followed by a retry sends one SMS and closes the session", as
   assert.equal(relaySessionCount(), 0);
   resetRelayCalls();
 });
+
+test("emergency guidance from a suppressed turn is carried into the next spoken reply", async () => {
+  resetRelayCalls();
+  let releaseFirst: () => void = () => {};
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const understand: Understander = async (utterance, state) => {
+    if (utterance === "Det är akut") await firstGate;
+    return scriptedUnderstander(utterance, state);
+  };
+  const socket = openRelay(understand);
+  setup(socket, "CA-emergency-carry");
+
+  frame(socket, { type: "prompt", voicePrompt: "Det är akut", last: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  frame(socket, { type: "prompt", voicePrompt: "Jag heter Anna", last: true });
+  releaseFirst();
+
+  await until(() => socket.sent.some((message) => message.type === "text" && message.last === true));
+  const spoken = socket.sent
+    .filter((message) => message.type === "text")
+    .map((message) => String(message.token ?? ""))
+    .join("");
+  assert.match(spoken, /huvudkranen/);
+  assert.match(spoken, /Anna/);
+
+  const afterFirst = socket.sent.length;
+  await say(socket, "Det läcker under diskbänken");
+  const nextSpoken = socket.sent
+    .slice(afterFirst)
+    .filter((message) => message.type === "text")
+    .map((message) => String(message.token ?? ""))
+    .join("");
+  assert.doesNotMatch(nextSpoken, /huvudkranen/);
+  resetRelayCalls();
+});

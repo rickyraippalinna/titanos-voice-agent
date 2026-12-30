@@ -34,11 +34,14 @@ function switchPrefix(language: Language, switched: boolean): string {
     : "Of course, we can continue in English. ";
 }
 
-function emergencyPrefix(language: Language, include: boolean): string {
-  if (!include) return "";
+export function emergencyLine(language: Language): string {
   return language === "sv"
     ? "Om vatten forsar, stäng huvudkranen om du kan. Ingen tekniker skickas ut från den här demon. "
     : "If water is pouring in, turn off the main valve if you can. Nobody is dispatched from this demo. ";
+}
+
+function emergencyPrefix(language: Language, include: boolean): string {
+  return include ? emergencyLine(language) : "";
 }
 
 export function renderTurn(input: {

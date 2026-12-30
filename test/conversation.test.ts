@@ -192,13 +192,31 @@ test("negated urgencies and explicit low choices do not escalate to emergency or
 test("street names starting with Swedish letters Å, Ä, Ö keep their first letter", async () => {
   const receptionist = scripted();
   const turn = await receptionist.takeUtterance(
-    "Jag heter Anna, det läcker på Åsgatan 5 i Malmö",
+    "Jag heter Anna, det läcker på Åsgatan 5 i Malmö och det är inte så bråttom",
   );
   assert.equal(turn.state.intake.address, "Åsgatan 5 i Malmö");
 
   const second = scripted();
   const turn2 = await second.takeUtterance("Ängsvägen 4, det läcker under diskhon");
   assert.equal(turn2.state.intake.address, "Ängsvägen 4");
+});
+
+test("addresses with spaced house suffixes and unprefixed cities are preserved", async () => {
+  for (const [input, expected] of [
+    ["Storgatan 12 B i Stockholm", "Storgatan 12 B i Stockholm"],
+    ["Storgatan 12B i Stockholm", "Storgatan 12B i Stockholm"],
+    ["Storgatan 12 Stockholm", "Storgatan 12 Stockholm"],
+    ["Storgatan 12 B Stockholm", "Storgatan 12 B Stockholm"],
+    ["Storgatan 12 B, 111 22 Stockholm", "Storgatan 12 B, 111 22 Stockholm"],
+    ["Åsgatan 5 A Malmö", "Åsgatan 5 A Malmö"],
+    ["Storgatan 12 i Västra Frölunda", "Storgatan 12 i Västra Frölunda"],
+  ] as const) {
+    const receptionist = scripted();
+    await receptionist.takeUtterance("Anna Lindberg");
+    await receptionist.takeUtterance("Det läcker under diskbänken");
+    const turn = await receptionist.takeUtterance(input);
+    assert.equal(turn.state.intake.address, expected, `expected "${expected}" for "${input}"`);
+  }
 });
 
 test("a cancelled confirmation does not complete the call or mark the SMS sent", async () => {

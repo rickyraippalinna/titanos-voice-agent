@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { applyExtraction, noteInterrupt } from "../src/conversation/machine.js";
+import { Receptionist } from "../src/conversation/receptionist.js";
+import { initialState } from "../src/conversation/types.js";
+import { makeSlot, type SlotLoad, type SlotProvider } from "../src/slots.js";
+
+const offered = [
+  makeSlot("2026-01-08T08:00:00.000Z"),
+  makeSlot("2026-01-08T12:00:00.000Z"),
+  makeSlot("2026-01-08T15:00:00.000Z"),
+];
+
+function provider(load: SlotLoad): SlotProvider {
+  return { async load() { return load; } };
+}
+
+function scripted(load: SlotLoad = { slots: offered, source: "mock", degraded: false }): Receptionist {
+  return new Receptionist(provider(load), undefined, () => new Date("2026-01-07T07:00:00.000Z"));
+}
+
+test("collects name, issue, address and urgency, then offers example slots", async () => {
+  const receptionist = scripted();
+  const name = await receptionist.takeUtterance("Jag heter Anna Lindberg");
+  assert.equal(name.state.intake.name, "Anna Lindberg");
+  assert.equal(name.state.phase, "awaiting_issue");
+  assert.match(name.say, /Anna/);
+  assert.match(name.say, /hänt/);
+
+  const issue = await receptionist.takeUtterance("Det läcker under diskbänken");
+  assert.equal(issue.state.intake.issue, "Det läcker under diskbänken");
+  assert.equal(issue.state.phase, "awaiting_address");
+  assert.equal(issue.state.intake.urgency, undefined);
+
+  const address = await receptionist.takeUtterance("Storgatan 12 i Stockholm");
+  assert.equal(address.state.intake.address, "Storgatan 12 i Stockholm");
+  assert.equal(address.state.phase, "awaiting_urgency");
+
+  const urgent = await receptionist.takeUtterance("Det sprutar vatten, det är akut");
+  assert.equal(urgent.state.intake.urgency, "emergency");
+  assert.equal(urgent.state.intake.issue, "Det läcker under diskbänken");
+  assert.equal(urgent.state.phase, "offering_slots");
+  assert.equal(urgent.state.slotSource, "mock");
+  assert.match(urgent.say, /exempel-tider/);
+  assert.match(urgent.say, /huvudkranen/);
+  assert.match(urgent.say, /09:00/);
+  assert.match(urgent.say, /13:00/);
+  assert.match(urgent.say, /16:00/);
+  assert.equal(urgent.effects.some((effect) => effect.type === "send_sms"), false);
+});
+
+test("confirms a chosen slot before sending one SMS, and does not send a second", async () => {
+  const receptionist = scripted();
+  await receptionist.takeUtterance("Anna Lindberg");
+  await receptionist.takeUtterance("Det läcker under diskbänken");
+  await receptionist.takeUtterance("Storgatan 12 i Stockholm");
+  await receptionist.takeUtterance("Det är akut");
+
+  const picked = await receptionist.takeUtterance("Den första");
+  assert.equal(picked.state.phase, "confirming_slot");
+  assert.equal(picked.state.intake.slotStart, offered[0]?.start);
+  assert.match(picked.say, /09:00/);
+  assert.match(picked.say, /Ska jag skicka/);
+  assert.equal(picked.state.smsSent, false);
+
+  const yes = await receptionist.takeUtterance("Ja tack");
+  assert.equal(yes.state.phase, "completed");
+  assert.equal(yes.state.smsSent, true);
+  assert.equal(yes.effects.filter((effect) => effect.type === "send_sms").length, 1);
+  assert.ok(yes.effects.some((effect) => effect.type === "end_call" && effect.reason === "summary-sent"));
+  assert.match(yes.say, /påhittat/);
+
+  const again = await receptionist.takeUtterance("ja");
+  assert.equal(again.effects.length, 0);
+  assert.equal(again.state.smsSent, true);
+  assert.match(again.say, /redan avslutat/);
+});
+
+test("a rejected time returns to the offer and clears the selection", async () => {
+  const receptionist = scripted();
+  await receptionist.takeUtterance("Anna Lindberg");
+  await receptionist.takeUtterance("Det läcker under diskbänken");
+  await receptionist.takeUtterance("Storgatan 12");
+  await receptionist.takeUtterance("brådskande");
+  await receptionist.takeUtterance("klockan 13");
+  assert.equal(receptionist.state.intake.slotStart, offered[1]?.start);
+
+  const no = await receptionist.takeUtterance("nej");
+  assert.equal(no.state.phase, "offering_slots");
+  assert.equal(no.state.intake.slotStart, undefined);
+  assert.equal(no.state.smsSent, false);
+  assert.match(no.say, /13:00/);
+});
+
+test("one utterance can fill the intake and switch to English", async () => {
+  const receptionist = scripted();
+  const turn = await receptionist.takeUtterance(
+    "Can we speak English? My name is Anna Berg, the kitchen sink is leaking, King Street 12, and it is urgent",
+  );
+  assert.equal(turn.state.language, "en");
+  assert.equal(turn.state.intake.name, "Anna Berg");
+  assert.match(turn.state.intake.issue ?? "", /leaking/);
+  assert.match(turn.state.intake.address ?? "", /King Street 12/);
+  assert.equal(turn.state.intake.urgency, "urgent");
+  assert.equal(turn.state.phase, "offering_slots");
+  assert.ok(turn.effects.some((effect) => effect.type === "switch_language" && effect.language === "en"));
+  assert.match(turn.say, /example times/);
+  assert.match(turn.say, /One:/);
+});
+
+test("interrupt remembers the heard fragment and the next turn continues the same phase", async () => {
+  const receptionist = scripted();
+  const before = receptionist.state.phase;
+  receptionist.interrupt("Vem ringer");
+  assert.equal(receptionist.state.phase, before);
+  assert.equal(receptionist.state.heardBeforeInterrupt, "Vem ringer");
+  assert.equal(receptionist.state.intake.name, undefined);
+
+  const next = await receptionist.takeUtterance("Hej");
+  assert.equal(next.state.phase, "awaiting_name");
+  assert.equal(next.state.heardBeforeInterrupt, undefined);
+  assert.match(next.say, /Vem ringer/);
+});
+
+test("hangup ends the call without an SMS", async () => {
+  const state = initialState();
+  const result = applyExtraction(state, { name: "Bo", hangUp: true });
+  assert.equal(state.phase, "awaiting_name");
+  assert.equal(result.state.phase, "completed");
+  assert.equal(result.state.smsSent, false);
+  assert.equal(result.state.intake.name, "Bo");
+  assert.ok(result.effects.some((effect) => effect.type === "end_call" && effect.reason === "caller-ended"));
+  assert.match(result.say, /utan att skicka/);
+});
+
+test("an empty calendar offers to text the link and still sends one summary", async () => {
+  const receptionist = scripted({ slots: [], source: "cal.com", degraded: false });
+  await receptionist.takeUtterance("Anna Lindberg");
+  await receptionist.takeUtterance("Det läcker under diskbänken");
+  await receptionist.takeUtterance("Storgatan 12");
+  const offer = await receptionist.takeUtterance("ingen brådska");
+  assert.equal(offer.state.intake.urgency, "low");
+  assert.equal(offer.state.phase, "confirming_slot");
+  assert.match(offer.say, /inga lediga tider/);
+
+  const yes = await receptionist.takeUtterance("ja");
+  assert.equal(yes.state.smsSent, true);
+  assert.equal(yes.state.intake.slotStart, undefined);
+});
+
+test("noteInterrupt leaves the intake untouched", () => {
+  const state = { ...initialState(), intake: { name: "Ada" } };
+  const next = noteInterrupt(state, "  hej  ");
+  assert.equal(state.heardBeforeInterrupt, undefined);
+  assert.equal(next.intake.name, "Ada");
+  assert.equal(next.heardBeforeInterrupt, "hej");
+  assert.deepEqual(noteInterrupt(state, "   "), state);
+});

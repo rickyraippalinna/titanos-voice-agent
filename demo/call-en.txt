@@ -1,0 +1,8 @@
+# Switch to English, then book an example time.
+# npm run sim -- --script demo/call-en.txt --now 2026-01-07T07:00:00.000Z
+Can we speak English? My name is Anna Berg
+The kitchen sink is leaking
+King Street 12 in Stockholm
+It is urgent
+The first one
+Yes please

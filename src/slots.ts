@@ -244,16 +244,20 @@ export function speakSlots(slots: Slot[], language: Language): string {
     .join(" ");
 }
 
+export const DEFAULT_CALCOM_TIMEOUT_MS = 4_000;
+
 export interface CalSlotQuery {
   apiKey: string;
   username: string;
   eventSlug: string;
   now: Date;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export async function fetchCalSlots(query: CalSlotQuery): Promise<Slot[]> {
   const fetchImpl = query.fetchImpl ?? fetch;
+  const timeoutMs = query.timeoutMs ?? DEFAULT_CALCOM_TIMEOUT_MS;
   const start = query.now.toISOString().slice(0, 10);
   const endDate = new Date(query.now.getTime() + 7 * 24 * 60 * 60 * 1000);
   const end = endDate.toISOString().slice(0, 10);
@@ -270,6 +274,7 @@ export async function fetchCalSlots(query: CalSlotQuery): Promise<Slot[]> {
       "cal-api-version": "2024-09-04",
       Accept: "application/json",
     },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`Cal.com slots request failed with HTTP ${response.status}`);
@@ -282,6 +287,7 @@ export interface SlotProviderOptions {
   username?: string;
   eventSlug?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export function createSlotProvider(options: SlotProviderOptions = {}): SlotProvider {
@@ -297,6 +303,7 @@ export function createSlotProvider(options: SlotProviderOptions = {}): SlotProvi
           eventSlug: options.eventSlug,
           now,
           fetchImpl: options.fetchImpl,
+          timeoutMs: options.timeoutMs,
         });
         return { slots, source: "cal.com", degraded: false };
       } catch (error) {

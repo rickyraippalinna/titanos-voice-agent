@@ -113,3 +113,22 @@ test("a configured calendar asks Cal.com for that username and event slug", asyn
   assert.equal(load.degraded, false);
   assert.deepEqual(load.slots, []);
 });
+
+test("a stalled Cal.com slots request aborts on timeout and falls back to degraded example times", async () => {
+  const provider = createSlotProvider({
+    apiKey: "key",
+    username: "rorkompaniet-demo",
+    eventSlug: "example-15min",
+    timeoutMs: 25,
+    fetchImpl: (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        assert.ok(signal, "fetchImpl should receive an AbortSignal");
+        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")));
+      }),
+  });
+  const load = await provider.load(new Date("2026-01-07T07:00:00.000Z"));
+  assert.equal(load.source, "mock");
+  assert.equal(load.degraded, true);
+  assert.equal(load.slots.length, 3);
+});

@@ -37,3 +37,14 @@ test("a valid model object is used and a non-string name is ignored", async () =
   assert.equal(result.extraction.name, "Bo");
   assert.equal(result.extraction.issue, undefined);
 });
+
+test("a stalled model call times out and falls back to the scripted extractor", async () => {
+  const understand = createLlmUnderstander(
+    "test-key",
+    "gpt-6-luna",
+    () => new Promise<string>(() => {}),
+    { timeoutMs: 25 },
+  );
+  const result = await understand("jag heter Anna", initialState());
+  assert.equal(result.extraction.name, "Anna");
+});

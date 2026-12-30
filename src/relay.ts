@@ -37,7 +37,12 @@ interface LiveCall {
   receptionist: Receptionist;
   from?: string;
   callSid?: string;
-  generation: number;
+  /** Bumped on interrupt: cancels an uncommitted turn and drops queued TTS. */
+  interruptSeq: number;
+  /** Bumped per queued prompt/DTMF: suppresses speaking stale replies when a newer turn is waiting. */
+  promptSeq: number;
+  /** Serializes turns so back-to-back prompts and reconnect replays run in order. */
+  queue: Promise<void>;
   socket?: WebSocket;
   expiry?: ReturnType<typeof setTimeout>;
 }
@@ -75,15 +80,15 @@ function socketErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "socket error";
 }
 
-function send(socket: WebSocket, payload: object): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+function send(socket: WebSocket | undefined, payload: object): void {
+  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
 }
 
-async function speak(socket: WebSocket, call: LiveCall, text: string, generation: number): Promise<void> {
+async function speak(call: LiveCall, text: string, promptSeq: number, interruptSeq: number): Promise<void> {
   const chunks = chunkSpeech(text);
   for (let index = 0; index < chunks.length; index += 1) {
-    if (generation !== call.generation) return;
-    send(socket, {
+    if (interruptSeq !== call.interruptSeq || promptSeq !== call.promptSeq) return;
+    send(call.socket, {
       type: "text",
       token: chunks[index],
       last: index === chunks.length - 1,
@@ -96,23 +101,29 @@ async function speak(socket: WebSocket, call: LiveCall, text: string, generation
 }
 
 async function handleUtterance(
-  socket: WebSocket,
   call: LiveCall,
   config: AppConfig,
   utterance: string,
+  promptSeq: number,
+  interruptSeq: number,
   sendSms: typeof sendSummarySms,
   onEnded: () => void,
 ): Promise<void> {
-  const generation = ++call.generation;
+  if (interruptSeq !== call.interruptSeq) return;
   const result = await call.receptionist.takeUtterance(utterance, {
-    isCancelled: () => generation !== call.generation,
+    isCancelled: () => interruptSeq !== call.interruptSeq,
   });
-  if (generation !== call.generation) return;
+  if (interruptSeq !== call.interruptSeq) return;
 
   let say = result.say;
   let shouldEnd = result.effects.some((effect) => effect.type === "end_call");
   const endReason = result.effects.find((effect) => effect.type === "end_call");
   const languageSwitch = result.effects.find((effect) => effect.type === "switch_language");
+
+  if (languageSwitch && languageSwitch.type === "switch_language") {
+    const tag = localeTag(languageSwitch.language);
+    send(call.socket, { type: "language", ttsLanguage: tag, transcriptionLanguage: tag });
+  }
 
   if (result.effects.some((effect) => effect.type === "send_sms")) {
     const slot = result.state.slots.find((item) => item.start === result.state.intake.slotStart);
@@ -150,22 +161,40 @@ async function handleUtterance(
     }
   }
 
-  if (generation !== call.generation) {
-    if (call.receptionist.state.phase === "completed") onEnded();
-    return;
-  }
-  if (languageSwitch && languageSwitch.type === "switch_language") {
-    const tag = localeTag(languageSwitch.language);
-    send(socket, { type: "language", ttsLanguage: tag, transcriptionLanguage: tag });
-  }
-  await speak(socket, call, say, generation);
-  if (shouldEnd && generation === call.generation) {
-    send(socket, {
+  const endCall = () => {
+    send(call.socket, {
       type: "end",
       handoffData: JSON.stringify({ reason: endReason && endReason.type === "end_call" ? endReason.reason : "completed" }),
     });
     onEnded();
+  };
+
+  if (interruptSeq !== call.interruptSeq || promptSeq !== call.promptSeq) {
+    if (shouldEnd && call.receptionist.state.phase === "completed") endCall();
+    return;
   }
+
+  await speak(call, say, promptSeq, interruptSeq);
+  if (shouldEnd && call.receptionist.state.phase === "completed") {
+    endCall();
+  }
+}
+
+function enqueueUtterance(
+  call: LiveCall,
+  config: AppConfig,
+  utterance: string,
+  sendSms: typeof sendSummarySms,
+  onEnded: () => void,
+): void {
+  const promptSeq = ++call.promptSeq;
+  const interruptSeq = call.interruptSeq;
+  call.queue = call.queue
+    .then(() => handleUtterance(call, config, utterance, promptSeq, interruptSeq, sendSms, onEnded))
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : "turn failed";
+      console.error(`Relay turn error (${message}).`);
+    });
 }
 
 export function attachRelay(
@@ -221,7 +250,9 @@ export function attachRelay(
           receptionist: new Receptionist(slots, understand),
           from: setup.from,
           callSid: setup.callSid,
-          generation: 0,
+          interruptSeq: 0,
+          promptSeq: 0,
+          queue: Promise.resolve(),
           socket,
         };
         calls.set(sessionId, call);
@@ -231,11 +262,17 @@ export function attachRelay(
     }
 
     if (!call) {
-      call = { receptionist: new Receptionist(slots, understand), generation: 0 };
+      call = {
+        receptionist: new Receptionist(slots, understand),
+        interruptSeq: 0,
+        promptSeq: 0,
+        queue: Promise.resolve(),
+        socket,
+      };
     }
 
     if (message.type === "interrupt") {
-      call.generation += 1;
+      call.interruptSeq += 1;
       call.receptionist.interrupt((message as InterruptMessage).utteranceUntilInterrupt ?? "");
       return;
     }
@@ -247,7 +284,7 @@ export function attachRelay(
 
     if (message.type === "dtmf") {
       const digit = (message as DtmfMessage).digit ?? "";
-      void handleUtterance(socket, call, config, digit, sendSms, endSession);
+      enqueueUtterance(call, config, digit, sendSms, endSession);
       return;
     }
 
@@ -255,7 +292,7 @@ export function attachRelay(
       const prompt = message as PromptMessage;
       if (prompt.last === false) return;
       const utterance = (prompt.voicePrompt ?? "").slice(0, 2000);
-      void handleUtterance(socket, call, config, utterance, sendSms, endSession);
+      enqueueUtterance(call, config, utterance, sendSms, endSession);
     }
   });
 }

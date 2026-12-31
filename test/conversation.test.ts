@@ -192,13 +192,52 @@ test("negated urgencies and explicit low choices do not escalate to emergency or
 test("street names starting with Swedish letters Å, Ä, Ö keep their first letter", async () => {
   const receptionist = scripted();
   const turn = await receptionist.takeUtterance(
-    "Jag heter Anna, det läcker på Åsgatan 5 i Malmö",
+    "Jag heter Anna, det läcker på Åsgatan 5 i Malmö och det är inte så bråttom",
   );
   assert.equal(turn.state.intake.address, "Åsgatan 5 i Malmö");
 
   const second = scripted();
   const turn2 = await second.takeUtterance("Ängsvägen 4, det läcker under diskhon");
   assert.equal(turn2.state.intake.address, "Ängsvägen 4");
+});
+
+test("addresses with spaced house suffixes and unprefixed cities are preserved", async () => {
+  for (const [input, expected] of [
+    ["Storgatan 12 B i Stockholm", "Storgatan 12 B i Stockholm"],
+    ["Storgatan 12B i Stockholm", "Storgatan 12B i Stockholm"],
+    ["Storgatan 12 Stockholm", "Storgatan 12 Stockholm"],
+    ["Storgatan 12 B Stockholm", "Storgatan 12 B Stockholm"],
+    ["Storgatan 12 B, 111 22 Stockholm", "Storgatan 12 B, 111 22 Stockholm"],
+    ["Åsgatan 5 A Malmö", "Åsgatan 5 A Malmö"],
+    ["Storgatan 12 i Västra Frölunda", "Storgatan 12 i Västra Frölunda"],
+  ] as const) {
+    const receptionist = scripted();
+    await receptionist.takeUtterance("Anna Lindberg");
+    await receptionist.takeUtterance("Det läcker under diskbänken");
+    const turn = await receptionist.takeUtterance(input);
+    assert.equal(turn.state.intake.address, expected, `expected "${expected}" for "${input}"`);
+  }
+});
+
+test("urgency expressions after a house number are not taken as a city", async () => {
+  for (const [input, address, urgency] of [
+    ["Det läcker på Storgatan 12 idag", "Storgatan 12", "urgent"],
+    ["There is a leak at Main street 12 today", "Main street 12", "urgent"],
+    ["Det läcker på Storgatan 12 B idag", "Storgatan 12 B", "urgent"],
+    ["Det läcker på Storgatan 12 i Stockholm idag", "Storgatan 12 i Stockholm", "urgent"],
+    ["Det läcker på Storgatan 12 Stockholm idag", "Storgatan 12 Stockholm", "urgent"],
+    ["Det läcker på Storgatan 12 så fort som möjligt", "Storgatan 12", "urgent"],
+    ["There is a leak at Main street 12 as soon as possible", "Main street 12", "urgent"],
+    ["Det läcker på Storgatan 12 ingen brådska", "Storgatan 12", "low"],
+    ["Det läcker på Storgatan 12 när det passar", "Storgatan 12", "low"],
+    ["There is a leak at Main street 12 no rush", "Main street 12", "low"],
+    ["Det är läckage på Storgatan 12 vatten överallt", "Storgatan 12", "emergency"],
+    ["Det är stopp på Storgatan 12 översvämning", "Storgatan 12", "emergency"],
+  ] as const) {
+    const turn = await scripted().takeUtterance(input);
+    assert.equal(turn.state.intake.address, address, `address for "${input}"`);
+    assert.equal(turn.state.intake.urgency, urgency, `urgency for "${input}"`);
+  }
 });
 
 test("a cancelled confirmation does not complete the call or mark the SMS sent", async () => {

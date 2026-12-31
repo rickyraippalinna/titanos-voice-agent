@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import type { AppConfig } from "./config.js";
-import { smsFailedLine } from "./conversation/copy.js";
+import { emergencyLine, smsFailedLine } from "./conversation/copy.js";
 import { Receptionist, type Understander } from "./conversation/receptionist.js";
 import { localeTag } from "./conversation/types.js";
 import { formatSms, sendSummarySms } from "./sms.js";
@@ -41,6 +41,8 @@ interface LiveCall {
   interruptSeq: number;
   /** Bumped per queued prompt/DTMF: suppresses speaking stale replies when a newer turn is waiting. */
   promptSeq: number;
+  /** True when emergency urgency was committed on a turn whose spoken reply was suppressed. */
+  pendingEmergencyGuidance: boolean;
   /** Serializes turns so back-to-back prompts and reconnect replays run in order. */
   queue: Promise<void>;
   socket?: WebSocket;
@@ -80,24 +82,32 @@ function socketErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "socket error";
 }
 
-function send(socket: WebSocket | undefined, payload: object): void {
-  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+function send(socket: WebSocket | undefined, payload: object): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(payload));
+  return true;
 }
 
-async function speak(call: LiveCall, text: string, promptSeq: number, interruptSeq: number): Promise<void> {
+async function speak(call: LiveCall, text: string, promptSeq: number, interruptSeq: number): Promise<boolean> {
   const chunks = chunkSpeech(text);
+  let sentAny = false;
   for (let index = 0; index < chunks.length; index += 1) {
-    if (interruptSeq !== call.interruptSeq || promptSeq !== call.promptSeq) return;
-    send(call.socket, {
-      type: "text",
-      token: chunks[index],
-      last: index === chunks.length - 1,
-      interruptible: true,
-    });
+    if (interruptSeq !== call.interruptSeq || promptSeq !== call.promptSeq) return sentAny;
+    if (
+      send(call.socket, {
+        type: "text",
+        token: chunks[index],
+        last: index === chunks.length - 1,
+        interruptible: true,
+      })
+    ) {
+      sentAny = true;
+    }
     if (index < chunks.length - 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
   }
+  return sentAny;
 }
 
 async function handleUtterance(
@@ -110,10 +120,15 @@ async function handleUtterance(
   onEnded: () => void,
 ): Promise<void> {
   if (interruptSeq !== call.interruptSeq) return;
+  const wasEmergency = call.receptionist.state.intake.urgency === "emergency";
   const result = await call.receptionist.takeUtterance(utterance, {
     isCancelled: () => interruptSeq !== call.interruptSeq,
   });
   if (interruptSeq !== call.interruptSeq) return;
+
+  const becameEmergency = !wasEmergency && result.state.intake.urgency === "emergency";
+  if (becameEmergency) call.pendingEmergencyGuidance = true;
+  else if (result.state.intake.urgency !== "emergency") call.pendingEmergencyGuidance = false;
 
   let say = result.say;
   let shouldEnd = result.effects.some((effect) => effect.type === "end_call");
@@ -174,7 +189,12 @@ async function handleUtterance(
     return;
   }
 
-  await speak(call, say, promptSeq, interruptSeq);
+  if (call.pendingEmergencyGuidance && !becameEmergency) {
+    say = `${emergencyLine(result.state.language)}${say}`;
+  }
+
+  const spoken = await speak(call, say, promptSeq, interruptSeq);
+  if (spoken) call.pendingEmergencyGuidance = false;
   if (shouldEnd && call.receptionist.state.phase === "completed") {
     endCall();
   }
@@ -252,6 +272,7 @@ export function attachRelay(
           callSid: setup.callSid,
           interruptSeq: 0,
           promptSeq: 0,
+          pendingEmergencyGuidance: false,
           queue: Promise.resolve(),
           socket,
         };
@@ -266,6 +287,7 @@ export function attachRelay(
         receptionist: new Receptionist(slots, understand),
         interruptSeq: 0,
         promptSeq: 0,
+        pendingEmergencyGuidance: false,
         queue: Promise.resolve(),
         socket,
       };
